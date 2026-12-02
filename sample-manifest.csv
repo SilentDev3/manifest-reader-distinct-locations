@@ -1,0 +1,12 @@
+trip_id,location,city,state,stop_type
+TRIP001,Chicago IL Terminal,Chicago,IL,Pickup
+TRIP001,Chicago IL Terminal,Chicago,IL,Fuel
+TRIP001,Detroit MI DC,Detroit,MI,Delivery
+TRIP001,Toledo OH Yard,Toledo,OH,Drop
+TRIP002,Dallas TX Hub,Dallas,TX,Pickup
+TRIP002,Houston TX Port,Houston,TX,Delivery
+TRIP002,Houston TX Port,Houston,TX,Fuel
+TRIP003,Los Angeles CA,Los Angeles,CA,Pickup
+TRIP003,Phoenix AZ DC,Phoenix,AZ,Delivery
+TRIP003,Las Vegas NV,Las Vegas,NV,Delivery
+TRIP003,Los Angeles CA,Los Angeles,CA,Return

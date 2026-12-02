@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Manifest Reader — Distinct Locations per Trip</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #e2e8f0;
+      --accent: #38bdf8;
+      --accent2: #22c55e;
+      --border: #334155;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: 2rem;
+      line-height: 1.5;
+    }
+    .container { max-width: 1100px; margin: 0 auto; }
+    h1 { margin-top: 0; color: var(--accent); }
+    h2 { color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 0.4rem; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
+    }
+    label { display: block; margin-bottom: 0.5rem; font-weight: 600; }
+    input[type="file"] { margin-bottom: 1rem; }
+    button {
+      background: var(--accent);
+      color: #0f172a;
+      border: none;
+      padding: 0.6rem 1.2rem;
+      border-radius: 8px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { opacity: 0.9; }
+    button.secondary { background: #475569; color: white; margin-left: 0.5rem; }
+    table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+    th, td { border: 1px solid var(--border); padding: 0.6rem 0.8rem; text-align: left; }
+    th { background: #0f172a; }
+    tr:nth-child(even) { background: #172033; }
+    .count { color: var(--accent2); font-weight: bold; }
+    .locations { font-size: 0.9rem; color: #94a3b8; }
+    .help { font-size: 0.9rem; color: #94a3b8; }
+    #results { display: none; }
+    .error { color: #f87171; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Manifest Reader — Distinct Locations per Trip</h1>
+    <p>Upload a freight manifest (CSV) with trip stops. Get the unique locations for each trip.</p>
+
+    <div class="card">
+      <h2>Upload Manifest</h2>
+      <label for="file">CSV file (required columns: trip_id, location or city/state/address)</label>
+      <input type="file" id="file" accept=".csv,.txt">
+      <div>
+        <button id="process">Process Manifest</button>
+        <button id="sample" class="secondary">Load Sample</button>
+      </div>
+      <p class="help">Expected columns: <code>trip_id</code> (or TripID, Trip), plus location info such as <code>location</code>, <code>city</code>, <code>state</code>, <code>address</code>, or <code>stop</code>.</p>
+    </div>
+
+    <div id="error" class="error"></div>
+
+    <div id="results" class="card">
+      <h2>Results</h2>
+      <div id="summary"></div>
+      <table id="table">
+        <thead>
+          <tr>
+            <th>Trip ID</th>
+            <th>Distinct Locations</th>
+            <th>Locations</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+  <script>
+    const fileInput = document.getElementById('file');
+    const processBtn = document.getElementById('process');
+    const sampleBtn = document.getElementById('sample');
+    const resultsDiv = document.getElementById('results');
+    const summaryDiv = document.getElementById('summary');
+    const tbody = document.querySelector('#table tbody');
+    const errorDiv = document.getElementById('error');
+
+    sampleBtn.addEventListener('click', () => {
+      const sample = `trip_id,location,city,state,stop_type
+TRIP001,Chicago IL Terminal,Chicago,IL,Pickup
+TRIP001,Chicago IL Terminal,Chicago,IL,Fuel
+TRIP001,Detroit MI DC,Detroit,MI,Delivery
+TRIP001,Toledo OH Yard,Toledo,OH,Drop
+TRIP002,Dallas TX Hub,Dallas,TX,Pickup
+TRIP002,Houston TX Port,Houston,TX,Delivery
+TRIP002,Houston TX Port,Houston,TX,Fuel
+TRIP003,Los Angeles CA,Los Angeles,CA,Pickup
+TRIP003,Phoenix AZ DC,Phoenix,AZ,Delivery
+TRIP003,Las Vegas NV,Las Vegas,NV,Delivery
+TRIP003,Los Angeles CA,Los Angeles,CA,Return`;
+      processCSV(sample);
+    });
+
+    processBtn.addEventListener('click', () => {
+      const file = fileInput.files[0];
+      if (!file) {
+        showError('Please select a CSV file first.');
+        return;
+      }
+      Papa.parse(file, {
+        header: true,
+        skipEmptyLines: true,
+        complete: (results) => processData(results.data),
+        error: (err) => showError(err.message)
+      });
+    });
+
+    function processCSV(text) {
+      const results = Papa.parse(text, { header: true, skipEmptyLines: true });
+      processData(results.data);
+    }
+
+    function normalizeLocation(row) {
+      // Prefer full location, then city+state, then address/stop
+      const loc = (row.location || row.Location || row.stop || row.Stop || '').toString().trim();
+      if (loc) return loc.toUpperCase();
+      const city = (row.city || row.City || '').toString().trim();
+      const state = (row.state || row.State || row.st || '').toString().trim();
+      if (city || state) return `${city} ${state}`.trim().toUpperCase();
+      const addr = (row.address || row.Address || '').toString().trim();
+      return addr.toUpperCase() || 'UNKNOWN';
+    }
+
+    function getTripId(row) {
+      return (row.trip_id || row.TripID || row.trip || row.Trip || row.tripid || row.TRIP_ID || 'UNKNOWN').toString().trim();
+    }
+
+    function processData(rows) {
+      errorDiv.textContent = '';
+      if (!rows || rows.length === 0) {
+        showError('No data found in the file.');
+        return;
+      }
+
+      const trips = {};
+      rows.forEach(row => {
+        const trip = getTripId(row);
+        const loc = normalizeLocation(row);
+        if (!trips[trip]) trips[trip] = new Set();
+        trips[trip].add(loc);
+      });
+
+      const sortedTrips = Object.keys(trips).sort();
+      tbody.innerHTML = '';
+      let totalStops = rows.length;
+      let totalDistinct = 0;
+
+      sortedTrips.forEach(trip => {
+        const locs = Array.from(trips[trip]).sort();
+        totalDistinct += locs.length;
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>${trip}</td>
+          <td class="count">${locs.length}</td>
+          <td class="locations">${locs.join(', ')}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      summaryDiv.innerHTML = `
+        <p><strong>Trips processed:</strong> ${sortedTrips.length}</p>
+        <p><strong>Total rows:</strong> ${totalStops}</p>
+        <p><strong>Total distinct locations (across all trips):</strong> <span class="count">${totalDistinct}</span></p>
+      `;
+      resultsDiv.style.display = 'block';
+    }
+
+    function showError(msg) {
+      errorDiv.textContent = msg;
+      resultsDiv.style.display = 'none';
+    }
+  </script>
+</body>
+</html>
