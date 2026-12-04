@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Manifest Reader — Distinct Locations per Trip</title>
+  <title>Manifest Reader — Distinct Locations</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -33,7 +33,16 @@
       margin-bottom: 1.5rem;
     }
     label { display: block; margin-bottom: 0.5rem; font-weight: 600; }
-    input[type="file"] { margin-bottom: 1rem; }
+    input[type="file"], input[type="search"] { margin-bottom: 1rem; }
+    input[type="search"] {
+      width: 100%;
+      max-width: 360px;
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.5rem 0.75rem;
+    }
     button {
       background: var(--accent);
       color: #0f172a;
@@ -45,8 +54,10 @@
     }
     button:hover { opacity: 0.9; }
     button.secondary { background: #475569; color: white; margin-left: 0.5rem; }
+    .tabs { display: flex; gap: 0.5rem; margin-bottom: 1rem; }
+    .tabs button.active { outline: 2px solid var(--accent2); }
     table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
-    th, td { border: 1px solid var(--border); padding: 0.6rem 0.8rem; text-align: left; }
+    th, td { border: 1px solid var(--border); padding: 0.6rem 0.8rem; text-align: left; vertical-align: top; }
     th { background: #0f172a; }
     tr:nth-child(even) { background: #172033; }
     .count { color: var(--accent2); font-weight: bold; }
@@ -54,12 +65,15 @@
     .help { font-size: 0.9rem; color: #94a3b8; }
     #results { display: none; }
     .error { color: #f87171; }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    details summary { cursor: pointer; color: var(--accent); }
   </style>
 </head>
 <body>
   <div class="container">
-    <h1>Manifest Reader — Distinct Locations per Trip</h1>
-    <p>Upload a freight manifest (CSV or Excel). Supports simple stop rows or the wide Event-column layout (Event 1–24).</p>
+    <h1>Manifest Reader — Distinct Locations</h1>
+    <p>Upload a freight manifest (CSV or Excel). Counts unique stops per trip and unique stop locations per driver.</p>
 
     <div class="card">
       <h2>Upload Manifest</h2>
@@ -69,7 +83,7 @@
         <button id="process">Process Manifest</button>
         <button id="sample" class="secondary">Load Sample</button>
       </div>
-      <p class="help">Trip ID: <code>Primary Reference Value</code> or <code>trip_id</code>. Stops: Event N Location Name / City / State blocks, or simple location columns.</p>
+      <p class="help">Trip ID: <code>Primary Reference Value</code> or <code>trip_id</code>. Driver: <code>Primary Driver: Full Name</code>. Stops: Event 1–24 Location Name, or simple location columns.</p>
     </div>
 
     <div id="error" class="error"></div>
@@ -77,16 +91,39 @@
     <div id="results" class="card">
       <h2>Results</h2>
       <div id="summary"></div>
-      <table id="table">
-        <thead>
-          <tr>
-            <th>Trip ID</th>
-            <th>Distinct Locations</th>
-            <th>Locations</th>
-          </tr>
-        </thead>
-        <tbody></tbody>
-      </table>
+      <div class="tabs">
+        <button id="tabDrivers" class="active">By Driver</button>
+        <button id="tabTrips" class="secondary">By Trip</button>
+      </div>
+
+      <div id="panelDrivers" class="panel active">
+        <input type="search" id="driverFilter" placeholder="Filter drivers">
+        <button id="downloadDrivers" class="secondary">Download driver CSV</button>
+        <table id="driverTable">
+          <thead>
+            <tr>
+              <th>Driver</th>
+              <th>Unique Locations</th>
+              <th>Trips</th>
+              <th>Locations</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <div id="panelTrips" class="panel">
+        <table id="table">
+          <thead>
+            <tr>
+              <th>Trip ID</th>
+              <th>Distinct Locations</th>
+              <th>Locations</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
     </div>
   </div>
 
@@ -99,10 +136,25 @@
     const resultsDiv = document.getElementById('results');
     const summaryDiv = document.getElementById('summary');
     const tbody = document.querySelector('#table tbody');
+    const driverBody = document.querySelector('#driverTable tbody');
     const errorDiv = document.getElementById('error');
+    const driverFilter = document.getElementById('driverFilter');
+    let lastDriverRows = [];
+
+    document.getElementById('tabDrivers').addEventListener('click', () => showTab('drivers'));
+    document.getElementById('tabTrips').addEventListener('click', () => showTab('trips'));
+    driverFilter.addEventListener('input', () => renderDrivers(lastDriverRows));
+    document.getElementById('downloadDrivers').addEventListener('click', downloadDrivers);
+
+    function showTab(which) {
+      document.getElementById('panelDrivers').classList.toggle('active', which === 'drivers');
+      document.getElementById('panelTrips').classList.toggle('active', which === 'trips');
+      document.getElementById('tabDrivers').classList.toggle('active', which === 'drivers');
+      document.getElementById('tabTrips').classList.toggle('active', which === 'trips');
+    }
 
     sampleBtn.addEventListener('click', () => {
-      const sample = `trip_id,location,city,state,stop_type\nTRIP001,Chicago IL Terminal,Chicago,IL,Pickup\nTRIP001,Chicago IL Terminal,Chicago,IL,Fuel\nTRIP001,Detroit MI DC,Detroit,MI,Delivery\nTRIP001,Toledo OH Yard,Toledo,OH,Drop\nTRIP002,Dallas TX Hub,Dallas,TX,Pickup\nTRIP002,Houston TX Port,Houston,TX,Delivery\nTRIP002,Houston TX Port,Houston,TX,Fuel\nTRIP003,Los Angeles CA,Los Angeles,CA,Pickup\nTRIP003,Phoenix AZ DC,Phoenix,AZ,Delivery\nTRIP003,Las Vegas NV,Las Vegas,NV,Delivery\nTRIP003,Los Angeles CA,Los Angeles,CA,Return`;
+      const sample = `trip_id,driver,location,city,state,stop_type\nTRIP001,Ken Burkman,Chicago IL Terminal,Chicago,IL,Pickup\nTRIP001,Ken Burkman,Chicago IL Terminal,Chicago,IL,Fuel\nTRIP001,Ken Burkman,Detroit MI DC,Detroit,MI,Delivery\nTRIP001,Ken Burkman,Toledo OH Yard,Toledo,OH,Drop\nTRIP002,Roark Peery,Dallas TX Hub,Dallas,TX,Pickup\nTRIP002,Roark Peery,Houston TX Port,Houston,TX,Delivery\nTRIP002,Roark Peery,Houston TX Port,Houston,TX,Fuel\nTRIP003,Roark Peery,Los Angeles CA,Los Angeles,CA,Pickup\nTRIP003,Roark Peery,Phoenix AZ DC,Phoenix,AZ,Delivery\nTRIP003,Roark Peery,Las Vegas NV,Las Vegas,NV,Delivery\nTRIP003,Roark Peery,Los Angeles CA,Los Angeles,CA,Return`;
       processCSV(sample);
     });
 
@@ -141,8 +193,18 @@
       processData(results.data);
     }
 
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, c => ({
+        '&': '&', '<': '<', '>': '>', '"': '"', "'": '&#39;'
+      }[c]));
+    }
+
     function getTripId(row) {
       return (row['Primary Reference Value'] || row.trip_id || row.TripID || row.trip || row.Trip || row.tripid || row.TRIP_ID || '').toString().trim() || 'UNKNOWN';
+    }
+
+    function getDriver(row) {
+      return (row['Primary Driver: Full Name'] || row.driver || row.Driver || row['Primary Driver'] || '').toString().trim();
     }
 
     function extractStopsFromWide(row) {
@@ -152,7 +214,6 @@
         const city = (row[`Event ${n}: City`] || '').toString().trim();
         const state = (row[`Event ${n}: State`] || '').toString().trim();
         if (!locName && !city && !state) continue;
-        // Prefer Location Name; fall back to City + State
         let key = locName;
         if (!key && (city || state)) key = `${city} ${state}`.trim();
         if (key) stops.push(key.toUpperCase());
@@ -169,6 +230,37 @@
       return null;
     }
 
+    function renderDrivers(rows) {
+      const q = driverFilter.value.trim().toLowerCase();
+      const filtered = q ? rows.filter(r => r.driver.toLowerCase().includes(q)) : rows;
+      driverBody.innerHTML = '';
+      filtered.forEach(r => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>${esc(r.driver)}</td>
+          <td class="count">${r.locs.length}</td>
+          <td>${r.trips}</td>
+          <td class="locations"><details><summary>${r.locs.length} locations</summary>${esc(r.locs.join(', '))}</details></td>
+        `;
+        driverBody.appendChild(tr);
+      });
+    }
+
+    function downloadDrivers() {
+      if (!lastDriverRows.length) return;
+      const lines = ['Driver,Unique Locations,Trips'];
+      lastDriverRows.forEach(r => {
+        const name = '"' + r.driver.replace(/"/g, '""') + '"';
+        lines.push(`${name},${r.locs.length},${r.trips}`);
+      });
+      const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'unique-locations-by-driver.csv';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    }
+
     function processData(rows) {
       errorDiv.textContent = '';
       if (!rows || rows.length === 0) {
@@ -179,22 +271,32 @@
       const isWide = rows[0] && ('Primary Reference Value' in rows[0] || Object.keys(rows[0]).some(k => k.startsWith('Event 1:')));
 
       const trips = {};
+      const drivers = {};
       let totalStops = 0;
 
       rows.forEach(row => {
         const trip = getTripId(row);
+        const driver = getDriver(row);
         if (!trips[trip]) trips[trip] = new Set();
 
+        let stops = [];
         if (isWide) {
-          const stops = extractStopsFromWide(row);
+          stops = extractStopsFromWide(row);
           stops.forEach(s => trips[trip].add(s));
           totalStops += stops.length;
         } else {
           const loc = normalizeSimple(row);
           if (loc) {
             trips[trip].add(loc);
+            stops = [loc];
             totalStops++;
           }
+        }
+
+        if (driver) {
+          if (!drivers[driver]) drivers[driver] = { locs: new Set(), trips: new Set() };
+          drivers[driver].trips.add(trip);
+          stops.forEach(s => drivers[driver].locs.add(s));
         }
       });
 
@@ -207,19 +309,30 @@
         totalDistinct += locs.length;
         const tr = document.createElement('tr');
         tr.innerHTML = `
-          <td>${trip}</td>
+          <td>${esc(trip)}</td>
           <td class="count">${locs.length}</td>
-          <td class="locations">${locs.join(', ')}</td>
+          <td class="locations"><details><summary>${locs.length} locations</summary>${esc(locs.join(', '))}</details></td>
         `;
         tbody.appendChild(tr);
       });
 
+      lastDriverRows = Object.keys(drivers).map(name => ({
+        driver: name,
+        locs: Array.from(drivers[name].locs).filter(Boolean).sort(),
+        trips: drivers[name].trips.size
+      })).sort((a, b) => b.locs.length - a.locs.length || a.driver.localeCompare(b.driver));
+
+      driverFilter.value = '';
+      renderDrivers(lastDriverRows);
+
       summaryDiv.innerHTML = `
         <p><strong>Trips processed:</strong> ${sortedTrips.length}</p>
+        <p><strong>Drivers:</strong> ${lastDriverRows.length}</p>
         <p><strong>Total stops:</strong> ${totalStops}</p>
-        <p><strong>Total distinct locations (across all trips):</strong> <span class="count">${totalDistinct}</span></p>
+        <p><strong>Total distinct locations (sum across trips, not deduped):</strong> <span class="count">${totalDistinct}</span></p>
       `;
       resultsDiv.style.display = 'block';
+      showTab(lastDriverRows.length ? 'drivers' : 'trips');
     }
 
     function showError(msg) {
