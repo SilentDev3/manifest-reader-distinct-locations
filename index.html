@@ -59,17 +59,17 @@
 <body>
   <div class="container">
     <h1>Manifest Reader — Distinct Locations per Trip</h1>
-    <p>Upload a freight manifest (CSV) with trip stops. Get the unique locations for each trip.</p>
+    <p>Upload a freight manifest (CSV or Excel). Supports simple stop rows or the wide Event-column layout (Event 1–24).</p>
 
     <div class="card">
       <h2>Upload Manifest</h2>
-      <label for="file">CSV file (required columns: trip_id, location or city/state/address)</label>
-      <input type="file" id="file" accept=".csv,.txt">
+      <label for="file">CSV or Excel (.xlsx) file</label>
+      <input type="file" id="file" accept=".csv,.txt,.xlsx,.xls">
       <div>
         <button id="process">Process Manifest</button>
         <button id="sample" class="secondary">Load Sample</button>
       </div>
-      <p class="help">Expected columns: <code>trip_id</code> (or TripID, Trip), plus location info such as <code>location</code>, <code>city</code>, <code>state</code>, <code>address</code>, or <code>stop</code>.</p>
+      <p class="help">Trip ID: <code>Primary Reference Value</code> or <code>trip_id</code>. Stops: Event N Location Name / City / State blocks, or simple location columns.</p>
     </div>
 
     <div id="error" class="error"></div>
@@ -91,6 +91,7 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script>
     const fileInput = document.getElementById('file');
     const processBtn = document.getElementById('process');
@@ -101,33 +102,38 @@
     const errorDiv = document.getElementById('error');
 
     sampleBtn.addEventListener('click', () => {
-      const sample = `trip_id,location,city,state,stop_type
-TRIP001,Chicago IL Terminal,Chicago,IL,Pickup
-TRIP001,Chicago IL Terminal,Chicago,IL,Fuel
-TRIP001,Detroit MI DC,Detroit,MI,Delivery
-TRIP001,Toledo OH Yard,Toledo,OH,Drop
-TRIP002,Dallas TX Hub,Dallas,TX,Pickup
-TRIP002,Houston TX Port,Houston,TX,Delivery
-TRIP002,Houston TX Port,Houston,TX,Fuel
-TRIP003,Los Angeles CA,Los Angeles,CA,Pickup
-TRIP003,Phoenix AZ DC,Phoenix,AZ,Delivery
-TRIP003,Las Vegas NV,Las Vegas,NV,Delivery
-TRIP003,Los Angeles CA,Los Angeles,CA,Return`;
+      const sample = `trip_id,location,city,state,stop_type\nTRIP001,Chicago IL Terminal,Chicago,IL,Pickup\nTRIP001,Chicago IL Terminal,Chicago,IL,Fuel\nTRIP001,Detroit MI DC,Detroit,MI,Delivery\nTRIP001,Toledo OH Yard,Toledo,OH,Drop\nTRIP002,Dallas TX Hub,Dallas,TX,Pickup\nTRIP002,Houston TX Port,Houston,TX,Delivery\nTRIP002,Houston TX Port,Houston,TX,Fuel\nTRIP003,Los Angeles CA,Los Angeles,CA,Pickup\nTRIP003,Phoenix AZ DC,Phoenix,AZ,Delivery\nTRIP003,Las Vegas NV,Las Vegas,NV,Delivery\nTRIP003,Los Angeles CA,Los Angeles,CA,Return`;
       processCSV(sample);
     });
 
     processBtn.addEventListener('click', () => {
       const file = fileInput.files[0];
       if (!file) {
-        showError('Please select a CSV file first.');
+        showError('Please select a file first.');
         return;
       }
-      Papa.parse(file, {
-        header: true,
-        skipEmptyLines: true,
-        complete: (results) => processData(results.data),
-        error: (err) => showError(err.message)
-      });
+      const name = file.name.toLowerCase();
+      if (name.endsWith('.xlsx') || name.endsWith('.xls')) {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          try {
+            const wb = XLSX.read(e.target.result, { type: 'array' });
+            const sheet = wb.Sheets[wb.SheetNames[0]];
+            const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+            processData(rows);
+          } catch (err) {
+            showError('Failed to read Excel file: ' + err.message);
+          }
+        };
+        reader.readAsArrayBuffer(file);
+      } else {
+        Papa.parse(file, {
+          header: true,
+          skipEmptyLines: true,
+          complete: (results) => processData(results.data),
+          error: (err) => showError(err.message)
+        });
+      }
     });
 
     function processCSV(text) {
@@ -135,19 +141,32 @@ TRIP003,Los Angeles CA,Los Angeles,CA,Return`;
       processData(results.data);
     }
 
-    function normalizeLocation(row) {
-      // Prefer full location, then city+state, then address/stop
+    function getTripId(row) {
+      return (row['Primary Reference Value'] || row.trip_id || row.TripID || row.trip || row.Trip || row.tripid || row.TRIP_ID || '').toString().trim() || 'UNKNOWN';
+    }
+
+    function extractStopsFromWide(row) {
+      const stops = [];
+      for (let n = 1; n <= 24; n++) {
+        const locName = (row[`Event ${n}: Location Name`] || '').toString().trim();
+        const city = (row[`Event ${n}: City`] || '').toString().trim();
+        const state = (row[`Event ${n}: State`] || '').toString().trim();
+        if (!locName && !city && !state) continue;
+        // Prefer Location Name; fall back to City + State
+        let key = locName;
+        if (!key && (city || state)) key = `${city} ${state}`.trim();
+        if (key) stops.push(key.toUpperCase());
+      }
+      return stops;
+    }
+
+    function normalizeSimple(row) {
       const loc = (row.location || row.Location || row.stop || row.Stop || '').toString().trim();
       if (loc) return loc.toUpperCase();
       const city = (row.city || row.City || '').toString().trim();
-      const state = (row.state || row.State || row.st || '').toString().trim();
+      const state = (row.state || row.State || '').toString().trim();
       if (city || state) return `${city} ${state}`.trim().toUpperCase();
-      const addr = (row.address || row.Address || '').toString().trim();
-      return addr.toUpperCase() || 'UNKNOWN';
-    }
-
-    function getTripId(row) {
-      return (row.trip_id || row.TripID || row.trip || row.Trip || row.tripid || row.TRIP_ID || 'UNKNOWN').toString().trim();
+      return null;
     }
 
     function processData(rows) {
@@ -157,21 +176,34 @@ TRIP003,Los Angeles CA,Los Angeles,CA,Return`;
         return;
       }
 
+      const isWide = rows[0] && ('Primary Reference Value' in rows[0] || Object.keys(rows[0]).some(k => k.startsWith('Event 1:')));
+
       const trips = {};
+      let totalStops = 0;
+
       rows.forEach(row => {
         const trip = getTripId(row);
-        const loc = normalizeLocation(row);
         if (!trips[trip]) trips[trip] = new Set();
-        trips[trip].add(loc);
+
+        if (isWide) {
+          const stops = extractStopsFromWide(row);
+          stops.forEach(s => trips[trip].add(s));
+          totalStops += stops.length;
+        } else {
+          const loc = normalizeSimple(row);
+          if (loc) {
+            trips[trip].add(loc);
+            totalStops++;
+          }
+        }
       });
 
       const sortedTrips = Object.keys(trips).sort();
       tbody.innerHTML = '';
-      let totalStops = rows.length;
       let totalDistinct = 0;
 
       sortedTrips.forEach(trip => {
-        const locs = Array.from(trips[trip]).sort();
+        const locs = Array.from(trips[trip]).filter(Boolean).sort();
         totalDistinct += locs.length;
         const tr = document.createElement('tr');
         tr.innerHTML = `
@@ -184,7 +216,7 @@ TRIP003,Los Angeles CA,Los Angeles,CA,Return`;
 
       summaryDiv.innerHTML = `
         <p><strong>Trips processed:</strong> ${sortedTrips.length}</p>
-        <p><strong>Total rows:</strong> ${totalStops}</p>
+        <p><strong>Total stops:</strong> ${totalStops}</p>
         <p><strong>Total distinct locations (across all trips):</strong> <span class="count">${totalDistinct}</span></p>
       `;
       resultsDiv.style.display = 'block';
